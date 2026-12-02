@@ -75,7 +75,24 @@ export class BaileysSessionService implements OnModuleDestroy {
                     return;
                 }
                 if (isRestartRequired) {
-                    this.logger.log(`Rebooting connection for Company: "${ companyId }"`);
+                    const { state } = await useMultiFileAuthState(sessionPath);
+
+                    if (!state.creds.registered) {
+                        this.logger.warn(`Company: "${ companyId }" closed before pairing completed. Cleaning session`);
+                        this.sessions.delete(companyId);
+
+                        await fs.rm(sessionPath, { recursive: true, force: true });
+
+                        if (!isResolved) {
+                            isResolved = true;
+
+                            reject(new Error(`Pairing was not completed for Company: "${ companyId }"`));
+                        }
+
+                        return;
+                    }
+
+                    this.logger.log(`Rebooting connection for Company: "${ companyId }" due to restart required`);
                     this.sessions.delete(companyId);
 
                     const reconnectPromise = this.initSession(companyId);

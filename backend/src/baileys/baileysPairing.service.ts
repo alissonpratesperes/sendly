@@ -1,7 +1,7 @@
 import pino from 'pino';
 import { Boom } from '@hapi/boom';
 import { Injectable, Logger } from '@nestjs/common';
-import makeWASocket, { useMultiFileAuthState, WASocket } from '@whiskeysockets/baileys';
+import makeWASocket, { Browsers, useMultiFileAuthState, WASocket } from '@whiskeysockets/baileys';
 
 import { BaileysSessionService } from './baileysSession.service';
 
@@ -24,6 +24,7 @@ export class BaileysPairingService {
 
         const socket = makeWASocket({
             auth: state,
+            browser: Browsers.ubuntu("Chrome"),
             printQRInTerminal: false,
             logger: pino({ level: "silent" }),
             connectTimeoutMs: 60000,
@@ -33,31 +34,67 @@ export class BaileysPairingService {
         socket.ev.on("creds.update", saveCreds);
 
         await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            let connectingTimer: NodeJS.Timeout | undefined;
+
+            const finishResolve = () => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+
+                clearTimeout(timeout);
+
+                if (connectingTimer) {
+                    clearTimeout(connectingTimer);
+                }
+
+                socket.ev.off("connection.update", listener);
+
+                resolve();
+            };
+            const finishReject = (err: Error) => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+
+                clearTimeout(timeout);
+
+                if (connectingTimer) {
+                    clearTimeout(connectingTimer);
+                }
+
+                socket.ev.off("connection.update", listener);
+
+                reject(err);
+            };
             const timeout = setTimeout(() => {
-                reject(new Error("Connection timeout when requesting paircode with WhatsApp"));
+                socket.end(undefined);
+
+                finishReject(new Error("Connection timeout when requesting paircode with WhatsApp"));
             }, 20000);
             const listener = (update: Partial<import("@whiskeysockets/baileys").ConnectionState>) => {
                 const { connection, lastDisconnect, qr } = update;
 
-                if (qr || connection === "connecting") {
-                    setTimeout(() => {
-                        clearTimeout(timeout);
+                if (qr) {
+                    finishResolve();
 
-                        socket.ev.off("connection.update", listener);
-
-                        resolve();
-                    }, 500);
+                    return;
+                }
+                if (connection === "connecting" && !connectingTimer) {
+                    connectingTimer = setTimeout(() => {
+                        finishResolve();
+                    }, 2000);
                 }
                 if (connection === "close") {
-                    clearTimeout(timeout);
-
-                    socket.ev.off("connection.update", listener);
-
                     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
 
-                    reject(new Error(`Connection closed before requesting the pairing code (status: ${ statusCode })`));
+                    finishReject(new Error(`Connection closed before requesting the pairing code (status: ${ statusCode })`));
                 }
-            }
+            };
 
             socket.ev.on("connection.update", listener);
         });
